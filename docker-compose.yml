@@ -1,0 +1,26 @@
+services:
+  contentflow-web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL}
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY}
+        NEXT_PUBLIC_STRIPE_PRICE_ID: ${NEXT_PUBLIC_STRIPE_PRICE_ID}
+        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-https://content.srv1092824.hstgr.cloud}
+    container_name: contentflow-web
+    restart: unless-stopped
+    env_file:
+      - .env
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.contentflow.rule=Host(`content.srv1092824.hstgr.cloud`)"
+      - "traefik.http.routers.contentflow.entrypoints=websecure"
+      - "traefik.http.routers.contentflow.tls=true"
+      - "traefik.http.routers.contentflow.tls.certresolver=mytlschallenge"
+      - "traefik.http.services.contentflow.loadbalancer.server.port=3000"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "3"
