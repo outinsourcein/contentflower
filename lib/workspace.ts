@@ -1,4 +1,5 @@
-import { createClient } from "@/lib/supabase/server";
+import { getSessionUser } from "@/lib/auth";
+import { query } from "@/lib/db";
 import type { Database } from "@/lib/types/database";
 
 export type Workspace = Database["public"]["Tables"]["workspaces"]["Row"];
@@ -6,49 +7,36 @@ export type Workspace = Database["public"]["Tables"]["workspaces"]["Row"];
 export interface ActiveWorkspaceContext {
   user: {
     id: string;
-    email?: string;
+    email: string;
   };
   workspace: Workspace | null;
   hasActiveSubscription: boolean;
 }
 
 export async function getActiveWorkspace(): Promise<ActiveWorkspaceContext | null> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getSessionUser();
   if (!user) {
     return null;
   }
 
-  const { data: membership } = await supabase
-    .from("workspace_members")
-    .select("workspace_id")
-    .eq("user_id", user.id)
-    .limit(1)
-    .maybeSingle();
+  const res = await query<Workspace>(
+    `SELECT w.*
+       FROM workspaces w
+       JOIN workspace_members m ON m.workspace_id = w.id
+      WHERE m.user_id = $1
+      ORDER BY w.created_at ASC
+      LIMIT 1`,
+    [user.id],
+  );
 
-  if (!membership) {
-    return {
-      user: { id: user.id, email: user.email },
-      workspace: null,
-      hasActiveSubscription: false,
-    };
-  }
-
-  const { data: workspace } = await supabase
-    .from("workspaces")
-    .select("*")
-    .eq("id", membership.workspace_id)
-    .single();
-
+  const workspace = res.rows[0] ?? null;
   const hasActiveSubscription =
-    workspace?.plan_status === "trialing" || workspace?.plan_status === "active";
+    workspace?.plan_status === "trialing" ||
+    workspace?.plan_status === "active";
 
   return {
     user: { id: user.id, email: user.email },
-    workspace: workspace ?? null,
+    workspace,
     hasActiveSubscription,
   };
 }

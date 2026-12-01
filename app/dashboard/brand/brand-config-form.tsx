@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { createClient } from "@/lib/supabase/client";
 import type { Database } from "@/lib/types/database";
 
 type BrandConfig = Database["public"]["Tables"]["brand_configs"]["Row"];
@@ -48,9 +47,7 @@ export function BrandConfigForm({ workspaceId, initialConfig }: Props) {
       .map((w) => w.trim())
       .filter(Boolean);
 
-    const supabase = createClient();
     const payload = {
-      workspace_id: workspaceId,
       brand_name: brandName.trim(),
       tone_of_voice: toneOfVoice.trim(),
       target_audience: targetAudience.trim(),
@@ -59,30 +56,27 @@ export function BrandConfigForm({ workspaceId, initialConfig }: Props) {
       x_guidelines: xGuidelines.trim(),
     };
 
-    if (configId) {
-      const { error } = await supabase
-        .from("brand_configs")
-        .update(payload)
-        .eq("id", configId);
+    try {
+      const res = await fetch("/api/brand", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json()) as {
+        config?: { id: string };
+        error?: string;
+      };
 
-      if (error) {
-        setMessage({ type: "error", text: error.message });
+      if (!res.ok) {
+        setMessage({ type: "error", text: data.error ?? "Failed to save brand voice." });
       } else {
+        if (data.config?.id && !configId) {
+          setConfigId(data.config.id);
+        }
         setMessage({ type: "success", text: "Brand voice saved." });
       }
-    } else {
-      const { data, error } = await supabase
-        .from("brand_configs")
-        .insert(payload)
-        .select("id")
-        .single();
-
-      if (error) {
-        setMessage({ type: "error", text: error.message });
-      } else {
-        setConfigId(data.id);
-        setMessage({ type: "success", text: "Brand voice created." });
-      }
+    } catch {
+      setMessage({ type: "error", text: "Network error while saving brand voice." });
     }
 
     setSaving(false);

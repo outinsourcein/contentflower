@@ -1,17 +1,66 @@
 services:
+  contentflow-db:
+    image: postgres:16-alpine
+    container_name: contentflow-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-contentflow}
+      POSTGRES_USER: ${POSTGRES_USER:-contentflow_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-CfPg#2026!Secure94}
+    volumes:
+      - contentflow_pg_data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/0001_init.sql:ro
+    networks:
+      - root_default
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-contentflow_admin} -d ${POSTGRES_DB:-contentflow}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  contentflow-ollama:
+    image: ollama/ollama:latest
+    container_name: contentflow-ollama
+    restart: unless-stopped
+    environment:
+      OLLAMA_KEEP_ALIVE: 5m
+    volumes:
+      - contentflow_ollama_data:/root/.ollama
+    networks:
+      - root_default
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   contentflow-web:
     build:
       context: .
       dockerfile: Dockerfile
       args:
-        NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL}
-        NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY}
-        NEXT_PUBLIC_STRIPE_PRICE_ID: ${NEXT_PUBLIC_STRIPE_PRICE_ID}
+        NEXT_PUBLIC_STRIPE_PRICE_ID: ${NEXT_PUBLIC_STRIPE_PRICE_ID:-}
         NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-https://content.srv1092824.hstgr.cloud}
     container_name: contentflow-web
     restart: unless-stopped
+    depends_on:
+      contentflow-db:
+        condition: service_healthy
+      contentflow-ollama:
+        condition: service_started
     env_file:
       - .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://contentflow_admin:CfPg%232026%21Secure94@contentflow-db:5432/contentflow}
+      AUTH_SECRET: ${AUTH_SECRET:-cf_9f8e7d6c5b4a3210fedcba9876543210abcdef1234567890}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://contentflow-ollama:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-https://content.srv1092824.hstgr.cloud}
     networks:
       - root_default
     labels:
@@ -27,6 +76,10 @@ services:
       options:
         max-size: "20m"
         max-file: "3"
+
+volumes:
+  contentflow_pg_data:
+  contentflow_ollama_data:
 
 networks:
   root_default:

@@ -1,8 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { createClient } from "@/lib/supabase/client";
 import type { Database } from "@/lib/types/database";
 
 type PostRow = Database["public"]["Tables"]["posts"]["Row"];
@@ -56,72 +55,34 @@ export function EditorWorkspace({
     Record<string, { type: "success" | "error"; text: string }>
   >({});
 
-  // Subscribe via Supabase Realtime to posts & post_variants for this workspace
+  const refreshPosts = useCallback(async () => {
+    try {
+      const res = await fetch("/api/posts", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        posts?: PostRow[];
+        variants?: VariantRow[];
+      };
+      if (data.posts) setPosts(data.posts);
+      if (data.variants) setVariants(data.variants);
+    } catch {
+      // ignore transient polling errors
+    }
+  }, []);
+
+  // Poll while any post is still generating
+  const hasGenerating = useMemo(
+    () => posts.some((p) => p.status === "generating"),
+    [posts],
+  );
+
   useEffect(() => {
-    const supabase = createClient();
-
-    const channel = supabase
-      .channel(`editor-workspace-${workspaceId}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "posts",
-          filter: `workspace_id=eq.${workspaceId}`,
-        },
-        (payload) => {
-          if (payload.eventType === "INSERT") {
-            const incoming = payload.new as PostRow;
-            setPosts((prev) =>
-              prev.some((p) => p.id === incoming.id)
-                ? prev
-                : [incoming, ...prev],
-            );
-          } else if (payload.eventType === "UPDATE") {
-            const incoming = payload.new as PostRow;
-            setPosts((prev) =>
-              prev.map((p) => (p.id === incoming.id ? incoming : p)),
-            );
-          } else if (payload.eventType === "DELETE") {
-            const removed = payload.old as { id: string };
-            setPosts((prev) => prev.filter((p) => p.id !== removed.id));
-          }
-        },
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "post_variants",
-          filter: `workspace_id=eq.${workspaceId}`,
-        },
-        (payload) => {
-          if (payload.eventType === "INSERT") {
-            const incoming = payload.new as VariantRow;
-            setVariants((prev) =>
-              prev.some((v) => v.id === incoming.id)
-                ? prev
-                : [...prev, incoming],
-            );
-          } else if (payload.eventType === "UPDATE") {
-            const incoming = payload.new as VariantRow;
-            setVariants((prev) =>
-              prev.map((v) => (v.id === incoming.id ? incoming : v)),
-            );
-          } else if (payload.eventType === "DELETE") {
-            const removed = payload.old as { id: string };
-            setVariants((prev) => prev.filter((v) => v.id !== removed.id));
-          }
-        },
-      )
-      .subscribe();
-
-    return () => {
-      void supabase.removeChannel(channel);
-    };
-  }, [workspaceId]);
+    if (!hasGenerating) return;
+    const timer = setInterval(() => {
+      void refreshPosts();
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [hasGenerating, refreshPosts]);
 
   const activePost = useMemo(
     () => posts.find((p) => p.id === selectedPostId) ?? null,
@@ -175,6 +136,7 @@ export function EditorWorkspace({
       );
       setSelectedPostId(data.post_id);
       setIdea("");
+      void refreshPosts();
     } catch {
       setSubmitError("Network error while contacting /api/posts/generate");
     } finally {
@@ -249,39 +211,54 @@ export function EditorWorkspace({
       return next;
     });
 
-    const supabase = createClient();
-    const { data, error } = await supabase
-      .from("post_variants")
-      .update({
-        content,
-        social_account_id: accountId || null,
-        scheduled_at: scheduledAt,
-        status,
-      })
-      .eq("id", variant.id)
-      .select("*")
-      .single();
+    try {
+      const res = await fetch(`/api/variants/${encodeURIComponent(variant.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          content,
+          social_account_id: accountId || null,
+          scheduled_at: scheduledAt,
+          status,
+        }),
+      });
+      const result = (await res.json()) as {
+        variant?: VariantRow;
+        error?: string;
+      };
 
-    if (error || !data) {
+      if (!res.ok || !result.variant) {
+        setVariantFeedback((prev) => ({
+          ...prev,
+          [variant.id]: {
+            type: "error",
+            text: result.error ?? "Failed to update variant",
+          },
+        }));
+      } else {
+        const updatedVariant = result.variant;
+        setVariants((prev) =>
+          prev.map((v) => (v.id === updatedVariant.id ? updatedVariant : v)),
+        );
+        setVariantFeedback((prev) => ({
+          ...prev,
+          [variant.id]: {
+            type: "success",
+            text:
+              mode === "draft"
+                ? "Draft saved."
+                : mode === "publish_now"
+                  ? "Queued for immediate publishing."
+                  : "Post scheduled.",
+          },
+        }));
+      }
+    } catch {
       setVariantFeedback((prev) => ({
         ...prev,
         [variant.id]: {
           type: "error",
-          text: error?.message ?? "Failed to update variant",
-        },
-      }));
-    } else {
-      setVariants((prev) => prev.map((v) => (v.id === data.id ? data : v)));
-      setVariantFeedback((prev) => ({
-        ...prev,
-        [variant.id]: {
-          type: "success",
-          text:
-            mode === "draft"
-              ? "Draft saved."
-              : mode === "publish_now"
-                ? "Queued for immediate publishing."
-                : "Post scheduled.",
+          text: "Network error while updating variant",
         },
       }));
     }

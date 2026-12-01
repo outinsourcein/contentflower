@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { clearSessionCookie } from "@/lib/auth";
 
 export async function POST(request: Request) {
-  const supabase = await createClient();
-  await supabase.auth.signOut();
-
-  const url = new URL("/login", request.url);
-  return NextResponse.redirect(url, { status: 303 });
+  await clearSessionCookie();
+  const origin = (
+    process.env.NEXT_PUBLIC_APP_URL ||
+    `${request.headers.get("x-forwarded-proto") || "https"}://${request.headers.get("x-forwarded-host") || request.headers.get("host") || new URL(request.url).host}`
+  ).replace(/\/+$/, "");
+  return NextResponse.redirect(`${origin}/login`, { status: 303 });
 }

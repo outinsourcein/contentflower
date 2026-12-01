@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { query } from "@/lib/db";
 import { getActiveWorkspace } from "@/lib/workspace";
 
 interface GeneratePostBody {
@@ -12,7 +12,16 @@ interface GeneratedVariants {
   x: string;
 }
 
-async function generateWithGemini(params: {
+interface BrandConfigRow {
+  brand_name: string;
+  tone_of_voice: string;
+  target_audience: string;
+  forbidden_words: string[];
+  linkedin_guidelines: string;
+  x_guidelines: string;
+}
+
+interface PromptParams {
   idea: string;
   brandName: string;
   toneOfVoice: string;
@@ -20,18 +29,16 @@ async function generateWithGemini(params: {
   forbiddenWords: string[];
   linkedinGuidelines: string;
   xGuidelines: string;
-}): Promise<GeneratedVariants> {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error("GEMINI_API_KEY is not configured");
-  }
+}
 
-  const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
-  const systemPrompt = [
+function buildSystemPrompt(params: PromptParams): string {
+  return [
     "You are an expert social media ghostwriter.",
     params.brandName ? `Brand: ${params.brandName}` : "",
     params.toneOfVoice ? `Tone of voice: ${params.toneOfVoice}` : "",
-    params.targetAudience ? `Target audience (ICP): ${params.targetAudience}` : "",
+    params.targetAudience
+      ? `Target audience (ICP): ${params.targetAudience}`
+      : "",
     params.forbiddenWords.length > 0
       ? `NEVER use these words: ${params.forbiddenWords.join(", ")}`
       : "",
@@ -43,11 +50,23 @@ async function generateWithGemini(params: {
       params.xGuidelines ||
       "Write a single punchy tweet strictly 280 characters or fewer."
     }`,
-    "Return valid JSON with exactly two string keys: 'linkedin' and 'x'.",
+    "Return ONLY valid JSON with exactly two string keys: 'linkedin' and 'x'.",
     "Ensure 'x' is strictly 280 characters or fewer.",
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+async function generateWithGemini(
+  params: PromptParams,
+): Promise<GeneratedVariants> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error("GEMINI_API_KEY is not configured");
+  }
+
+  const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+  const systemPrompt = buildSystemPrompt(params);
 
   const res = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
@@ -63,7 +82,11 @@ async function generateWithGemini(params: {
         contents: [
           {
             role: "user",
-            parts: [{ text: `Turn this idea into LinkedIn and X posts:\n\n${params.idea}` }],
+            parts: [
+              {
+                text: `Turn this idea into LinkedIn and X posts:\n\n${params.idea}`,
+              },
+            ],
           },
         ],
         generationConfig: {
@@ -83,7 +106,9 @@ async function generateWithGemini(params: {
 
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
-    throw new Error(`Gemini API error (${res.status}): ${errText.slice(0, 300)}`);
+    throw new Error(
+      `Gemini API error (${res.status}): ${errText.slice(0, 300)}`,
+    );
   }
 
   const payload = (await res.json()) as {
@@ -105,6 +130,59 @@ async function generateWithGemini(params: {
   return {
     linkedin: parsed.linkedin.trim(),
     x: parsed.x.trim().slice(0, 280),
+  };
+}
+
+async function generateWithOllama(
+  params: PromptParams,
+): Promise<GeneratedVariants> {
+  const baseUrl = (
+    process.env.OLLAMA_BASE_URL || "http://contentflow-ollama:11434"
+  ).replace(/\/+$/, "");
+  const model = process.env.OLLAMA_MODEL || "qwen2.5:3b";
+  const systemPrompt = buildSystemPrompt(params);
+
+  const res = await fetch(`${baseUrl}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model,
+      stream: false,
+      format: "json",
+      messages: [
+        { role: "system", content: systemPrompt },
+        {
+          role: "user",
+          content: `Turn this idea into LinkedIn and X posts:\n\n${params.idea}`,
+        },
+      ],
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(
+      `Ollama error (${res.status}): ${errText.slice(0, 300)}`,
+    );
+  }
+
+  const payload = (await res.json()) as {
+    message?: { content?: string };
+  };
+
+  const rawText = payload.message?.content?.trim();
+  if (!rawText) {
+    throw new Error("Ollama returned an empty response");
+  }
+
+  const parsed = JSON.parse(rawText) as Partial<GeneratedVariants>;
+  if (!parsed.linkedin || !parsed.x) {
+    throw new Error("Ollama response missing linkedin or x fields");
+  }
+
+  return {
+    linkedin: String(parsed.linkedin).trim(),
+    x: String(parsed.x).trim().slice(0, 280),
   };
 }
 
@@ -149,38 +227,46 @@ export async function POST(request: Request) {
     );
   }
 
-  const supabase = await createClient();
-  const { data: post, error: insertError } = await supabase
-    .from("posts")
-    .insert({
-      workspace_id: ctx.workspace.id,
-      client_id: clientId,
-      source_idea: content,
-      status: "generating",
-    })
-    .select("id")
-    .single();
+  const postRes = await query<{ id: string }>(
+    `INSERT INTO posts (workspace_id, client_id, source_idea, status)
+     VALUES ($1, $2, $3, 'generating')
+     RETURNING id`,
+    [ctx.workspace.id, clientId, content],
+  );
 
-  if (insertError || !post) {
+  const post = postRes.rows[0];
+  if (!post) {
     return NextResponse.json(
-      { error: insertError?.message ?? "Failed to create post" },
+      { error: "Failed to create post" },
       { status: 500 },
     );
   }
 
-  // Primary path: direct Gemini generation (no n8n required)
-  if (process.env.GEMINI_API_KEY) {
+  const useGemini =
+    Boolean(process.env.GEMINI_API_KEY) &&
+    process.env.AI_PROVIDER !== "ollama";
+  const useOllama = Boolean(process.env.OLLAMA_BASE_URL) && !useGemini;
+
+  if (useGemini || useOllama) {
     try {
-      const brandQuery = supabase
-        .from("brand_configs")
-        .select("*")
-        .eq("workspace_id", ctx.workspace.id);
+      const brandRes = clientId
+        ? await query<BrandConfigRow>(
+            `SELECT brand_name, tone_of_voice, target_audience, forbidden_words, linkedin_guidelines, x_guidelines
+               FROM brand_configs
+              WHERE workspace_id = $1 AND client_id = $2
+              LIMIT 1`,
+            [ctx.workspace.id, clientId],
+          )
+        : await query<BrandConfigRow>(
+            `SELECT brand_name, tone_of_voice, target_audience, forbidden_words, linkedin_guidelines, x_guidelines
+               FROM brand_configs
+              WHERE workspace_id = $1 AND client_id IS NULL
+              LIMIT 1`,
+            [ctx.workspace.id],
+          );
 
-      const { data: brand } = clientId
-        ? await brandQuery.eq("client_id", clientId).maybeSingle()
-        : await brandQuery.is("client_id", null).maybeSingle();
-
-      const generated = await generateWithGemini({
+      const brand = brandRes.rows[0];
+      const promptParams: PromptParams = {
         idea: content,
         brandName: brand?.brand_name ?? "",
         toneOfVoice: brand?.tone_of_voice ?? "",
@@ -188,65 +274,59 @@ export async function POST(request: Request) {
         forbiddenWords: brand?.forbidden_words ?? [],
         linkedinGuidelines: brand?.linkedin_guidelines ?? "",
         xGuidelines: brand?.x_guidelines ?? "",
-      });
+      };
 
-      const { error: variantsError } = await supabase
-        .from("post_variants")
-        .insert([
-          {
-            post_id: post.id,
-            workspace_id: ctx.workspace.id,
-            platform: "linkedin",
-            content: generated.linkedin,
-            status: "draft",
-          },
-          {
-            post_id: post.id,
-            workspace_id: ctx.workspace.id,
-            platform: "x",
-            content: generated.x,
-            status: "draft",
-          },
-        ]);
+      const generated = useGemini
+        ? await generateWithGemini(promptParams)
+        : await generateWithOllama(promptParams);
 
-      if (variantsError) {
-        throw new Error(variantsError.message);
-      }
+      await query(
+        `INSERT INTO post_variants (post_id, workspace_id, platform, content, status)
+         VALUES ($1, $2, 'linkedin', $3, 'draft'),
+                ($1, $2, 'x', $4, 'draft')`,
+        [post.id, ctx.workspace.id, generated.linkedin, generated.x],
+      );
 
-      await supabase
-        .from("posts")
-        .update({ status: "ready", error_message: null })
-        .eq("id", post.id);
+      await query(
+        `UPDATE posts SET status = 'ready', error_message = NULL WHERE id = $1`,
+        [post.id],
+      );
 
       return NextResponse.json({ post_id: post.id }, { status: 202 });
     } catch (err: unknown) {
       const msg =
-        err instanceof Error ? err.message : "Failed to generate with Gemini";
-      await supabase
-        .from("posts")
-        .update({ status: "failed", error_message: msg })
-        .eq("id", post.id);
+        err instanceof Error
+          ? err.message
+          : useGemini
+            ? "Failed to generate with Gemini"
+            : "Failed to generate with Ollama";
+      await query(
+        `UPDATE posts SET status = 'failed', error_message = $1 WHERE id = $2`,
+        [msg, post.id],
+      );
 
       return NextResponse.json({ post_id: post.id, error: msg }, { status: 500 });
     }
   }
 
-  // Fallback path: n8n webhook if GEMINI_API_KEY is not set
+  // Fallback path: n8n webhook if neither Gemini nor Ollama is configured
   const webhookUrl = process.env.N8N_GENERATE_WEBHOOK_URL;
   const webhookSecret = process.env.N8N_WEBHOOK_SECRET ?? "";
 
   if (!webhookUrl) {
-    await supabase
-      .from("posts")
-      .update({
-        status: "failed",
-        error_message:
-          "Neither GEMINI_API_KEY nor N8N_GENERATE_WEBHOOK_URL is configured",
-      })
-      .eq("id", post.id);
+    await query(
+      `UPDATE posts SET status = 'failed', error_message = $1 WHERE id = $2`,
+      [
+        "Configure OLLAMA_BASE_URL, GEMINI_API_KEY, or N8N_GENERATE_WEBHOOK_URL",
+        post.id,
+      ],
+    );
 
     return NextResponse.json(
-      { error: "Configure GEMINI_API_KEY (or N8N_GENERATE_WEBHOOK_URL)" },
+      {
+        error:
+          "Configure OLLAMA_BASE_URL, GEMINI_API_KEY, or N8N_GENERATE_WEBHOOK_URL",
+      },
       { status: 500 },
     );
   }
@@ -267,22 +347,19 @@ export async function POST(request: Request) {
     .then(async (res) => {
       if (!res.ok) {
         const text = await res.text().catch(() => "");
-        await supabase
-          .from("posts")
-          .update({
-            status: "failed",
-            error_message: `n8n webhook returned ${res.status}: ${text.slice(0, 200)}`,
-          })
-          .eq("id", post.id);
+        await query(
+          `UPDATE posts SET status = 'failed', error_message = $1 WHERE id = $2`,
+          [`n8n webhook returned ${res.status}: ${text.slice(0, 200)}`, post.id],
+        );
       }
     })
     .catch(async (err: unknown) => {
       const msg =
         err instanceof Error ? err.message : "Failed to reach n8n webhook";
-      await supabase
-        .from("posts")
-        .update({ status: "failed", error_message: msg })
-        .eq("id", post.id);
+      await query(
+        `UPDATE posts SET status = 'failed', error_message = $1 WHERE id = $2`,
+        [msg, post.id],
+      );
     });
 
   return NextResponse.json({ post_id: post.id }, { status: 202 });
