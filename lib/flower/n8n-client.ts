@@ -107,6 +107,20 @@ export async function provisionIsolatedCredentials(
     }
   }
 
+  if (credentials.linkedin?.accessToken) {
+    const name = `[User: ${userId}] LinkedIn Account`;
+    if (liveMode) {
+      const created = await createUserCredential({
+        name,
+        type: "httpHeaderAuth",
+        data: { name: "Authorization", value: `Bearer ${credentials.linkedin.accessToken}` },
+      });
+      injected.linkedin = { id: created.id, name: created.name || name };
+    } else {
+      injected.linkedin = { id: `cred_li_${userId.replace(/[^a-zA-Z0-9]/g, "") || "107"}`, name };
+    }
+  }
+
   return injected;
 }
 

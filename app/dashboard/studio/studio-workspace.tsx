@@ -10,6 +10,7 @@ import {
   Copy,
   CheckCircle2,
   Layers,
+  Trash2,
 } from "lucide-react";
 import {
   jobPlans,
@@ -74,8 +75,26 @@ export function StudioWorkspace({
 
   const [testTopic, setTestTopic] = useState("");
   const [runningId, setRunningId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [runResults, setRunResults] = useState<RunResultItem[]>([]);
   const [runError, setRunError] = useState<string | null>(null);
+  const MAX_WORKFLOWS = 3;
+  const limitReached = workflows.length >= MAX_WORKFLOWS;
+
+  async function handleDelete(id: string) {
+    setDeletingId(id);
+    try {
+      const res = await fetch(
+        `/api/flower/factory?id=${encodeURIComponent(id)}`,
+        { method: "DELETE" },
+      );
+      if (res.ok) {
+        setWorkflows((prev) => prev.filter((w) => w.id !== id));
+      }
+    } finally {
+      setDeletingId(null);
+    }
+  }
 
   function togglePlatform(id: Platform) {
     setSelectedPlatforms((prev) =>
@@ -397,15 +416,28 @@ export function StudioWorkspace({
           </p>
         )}
 
-        <div className="mt-5 flex justify-end">
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+          <span
+            className={`rounded-full px-3 py-1 text-xs font-semibold ${
+              limitReached
+                ? "bg-amber-100 text-amber-900"
+                : "bg-emerald-50 text-[#065f46]"
+            }`}
+          >
+            {workflows.length} / {MAX_WORKFLOWS} workflows used
+          </span>
           <button
             type="button"
-            disabled={deploying}
+            disabled={deploying || limitReached}
             onClick={handleDeploy}
             className="inline-flex items-center gap-2 rounded-xl bg-[#0f9d6e] px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#047857] disabled:opacity-50"
           >
             <Rocket className="h-4 w-4" />
-            {deploying ? "Deploying Workflow..." : "Compile & Deploy Workflow"}
+            {limitReached
+              ? "Limit Reached (3/3)"
+              : deploying
+                ? "Deploying Workflow..."
+                : "Compile & Deploy Workflow"}
           </button>
         </div>
       </section>
@@ -512,6 +544,14 @@ export function StudioWorkspace({
                     className="inline-flex items-center gap-1.5 rounded-lg bg-[#0d1f18] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#047857] disabled:opacity-50"
                   >
                     <Play className="h-3 w-3" /> Run Live
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingId === wf.id}
+                    onClick={() => handleDelete(wf.id)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-red-700 transition hover:bg-red-50 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3 w-3" /> Delete
                   </button>
                 </div>
               </div>

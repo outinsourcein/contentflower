@@ -22,10 +22,10 @@ export default async function StudioPage() {
       `SELECT id, plan_id, flow_id, platforms, brand_tone, schedule_cron,
               mode, n8n_workflow_id, user_execution_webhook, created_at
          FROM user_workflows
-        WHERE workspace_id = $1
+        WHERE workspace_id = $1 AND user_id = $2
         ORDER BY updated_at DESC
         LIMIT 20`,
-      [ctx.workspace.id],
+      [ctx.workspace.id, ctx.user.id],
     ),
   ]);
 

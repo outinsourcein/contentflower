@@ -220,6 +220,7 @@ export function EditorWorkspace({
           social_account_id: accountId || null,
           scheduled_at: scheduledAt,
           status,
+          publish_now: mode === "publish_now",
         }),
       });
       const result = (await res.json()) as {
